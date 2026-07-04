@@ -1,0 +1,72 @@
+image:
+  repository: paredero/sqlite-mcp-server
+  tag: ""
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+admin:
+  password: ""
+
+landing:
+  mode: "public"
+
+logging:
+  mcpRequests: ""
+
+seed:
+  demoData: true
+
+databases: []
+studentTemplate: contacts
+
+persistence:
+  enabled: true
+  size: 1Gi
+  storageClass: ""
+  accessMode: ReadWriteOnce
+
+service:
+  type: ClusterIP
+  port: 8080
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+tunnel:
+  mode: none
+  ngrokAuthtoken: ""
+  ngrokDomain: ""
+  cloudflareToken: ""
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: mcp.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+livenessProbe:
+  tcpSocket:
+    port: 8080
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 4
+readinessProbe:
+  tcpSocket:
+    port: 8080
+  initialDelaySeconds: 3
+  periodSeconds: 10
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

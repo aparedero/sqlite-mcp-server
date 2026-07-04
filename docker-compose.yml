@@ -1,0 +1,51 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: paredero/sqlite-mcp-server:latest
+    container_name: sqlite-mcp-server
+    restart: unless-stopped
+
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    mem_limit: 320m
+    cpus: 0.75
+
+    environment:
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8080"
+      TUNNEL: "${TUNNEL:-none}"
+      NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:-}"
+      NGROK_DOMAIN: "${NGROK_DOMAIN:-}"
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN:-}"
+      LANDING: "${LANDING:-}"
+      MCP_LOG_REQUESTS: "${MCP_LOG_REQUESTS:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      SEED_DEMO_DATA: "${SEED_DEMO_DATA:-true}"
+      MCP_DATABASES: "${MCP_DATABASES:-}"
+      MCP_STUDENT_TEMPLATE: "${MCP_STUDENT_TEMPLATE:-contacts}"
+
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8080}:8080"
+
+    volumes:
+      - mcp_data:/data
+
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/python3", "-c",
+             "import os,socket; socket.create_connection(('127.0.0.1', int(os.environ.get('MCP_PORT','8080'))), timeout=2).close()"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  mcp_data:

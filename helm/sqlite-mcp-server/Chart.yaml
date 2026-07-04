@@ -1,0 +1,16 @@
+apiVersion: v2
+name: sqlite-mcp-server
+description: A teaching-oriented, multi-database MCP server over SQLite, with an admin panel and optional Cloudflare Tunnel.
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - mcp
+  - sqlite
+  - teaching
+home: https://github.com/aparedero/sqlite-mcp-server
+sources:
+  - https://github.com/aparedero/sqlite-mcp-server
+maintainers:
+  - name: aparedero
+    url: https://github.com/aparedero

@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mcp.fullname" . }}
+  labels:
+    {{- include "mcp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate          # single RWO volume: never run two writers at once
+  selector:
+    matchLabels:
+      {{- include "mcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mcp.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: MCP_HOST
+              value: "0.0.0.0"
+            - name: MCP_PORT
+              value: "8080"
+            - name: SEED_DEMO_DATA
+              value: {{ .Values.seed.demoData | quote }}
+            - name: MCP_STUDENT_TEMPLATE
+              value: {{ .Values.studentTemplate | quote }}
+            - name: TUNNEL
+              value: {{ .Values.tunnel.mode | quote }}
+            {{- if .Values.landing.mode }}
+            - name: LANDING
+              value: {{ .Values.landing.mode | quote }}
+            {{- end }}
+            {{- if ne (.Values.logging.mcpRequests | toString) "" }}
+            - name: MCP_LOG_REQUESTS
+              value: {{ .Values.logging.mcpRequests | toString | quote }}
+            {{- end }}
+            {{- if .Values.databases }}
+            - name: MCP_DATABASES
+              value: {{ join "," .Values.databases | quote }}
+            {{- end }}
+            {{- if .Values.admin.password }}
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mcp.fullname" . }}
+                  key: admin-password
+            {{- end }}
+            {{- if eq .Values.tunnel.mode "ngrok" }}
+            - name: NGROK_AUTHTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mcp.fullname" . }}
+                  key: ngrok-authtoken
+            - name: NGROK_DOMAIN
+              value: {{ .Values.tunnel.ngrokDomain | quote }}
+            {{- end }}
+            {{- if eq .Values.tunnel.mode "cloudflare" }}
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mcp.fullname" . }}
+                  key: cloudflare-token
+            {{- end }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi
+        - name: data
+        {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "mcp.fullname" . }}-data
+        {{- else }}
+          emptyDir: {}
+        {{- end }}
