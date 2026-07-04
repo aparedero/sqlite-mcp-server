@@ -1,0 +1,28 @@
+MCP SQLite Server {{ .Chart.AppVersion }} installed as release "{{ .Release.Name }}".
+
+1. Admin password:
+{{- if .Values.admin.password }}
+   Set from values (Kubernetes Secret {{ include "mcp.fullname" . }}, key admin-password).
+{{- else }}
+   Auto-generated. Read it from the logs:
+     kubectl logs deploy/{{ include "mcp.fullname" . }} | grep "Admin pass"
+{{- end }}
+
+2. Reach the admin panel and MCP endpoints (ClusterIP by default):
+     kubectl port-forward svc/{{ include "mcp.fullname" . }} 8080:{{ .Values.service.port }}
+   Then open http://localhost:8080/admin  (user: admin)
+   MCP endpoints: http://localhost:8080/mcp-<db>/mcp   (e.g. mcp-store, mcp-agenda)
+
+{{- if ne .Values.tunnel.mode "none" }}
+
+3. Public tunnel: {{ .Values.tunnel.mode }} (runs inside the app container).
+   {{- if eq .Values.tunnel.mode "cloudflare" }}
+   Point the tunnel's public hostname at http://localhost:8080 in the
+   Cloudflare Zero Trust dashboard.
+   {{- end }}
+{{- end }}
+
+Note: replicaCount is {{ .Values.replicaCount }}. Keep it at 1 — SQLite writes to a
+single ReadWriteOnce volume and must not run with multiple replicas.
+
+Chart maintained by @aparedero - https://github.com/aparedero/sqlite-mcp-server

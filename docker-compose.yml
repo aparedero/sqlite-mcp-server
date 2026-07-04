@@ -1,0 +1,70 @@
+# MCP SQLite Server — single all-in-one container.
+#
+#   Local only            : docker compose up -d
+#   Public via ngrok      : TUNNEL=ngrok      (+ NGROK_AUTHTOKEN, NGROK_DOMAIN) in .env
+#   Public via Cloudflare : TUNNEL=cloudflare (+ TUNNEL_TOKEN)                   in .env
+#
+# The app and the chosen tunnel run in ONE container. The admin panel is always
+# reachable locally at http://localhost:8080/admin (bound to 127.0.0.1).
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aparedero/mcp-sqlite-server:latest
+    container_name: mcp-sqlite-server
+    restart: unless-stopped
+
+    # --- least privilege: only what the app + tunnel need ---
+    read_only: true                 # immutable root filesystem
+    tmpfs:
+      - /tmp:size=32m,mode=1777      # writable scratch: tunnel state + HOME
+    user: "10001:10001"             # fixed non-root, shell-less UID
+    cap_drop:
+      - ALL                         # no Linux capabilities
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    mem_limit: 320m
+    cpus: 0.75
+
+    environment:
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8080"
+      # Public tunnel: none | ngrok | cloudflare
+      TUNNEL: "${TUNNEL:-none}"
+      NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:-}"
+      NGROK_DOMAIN: "${NGROK_DOMAIN:-}"
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN:-}"
+      # Landing page at "/": public (lists MCP endpoints, no login) | private.
+      # Leave unset to let the admin toggle it; set here to lock it.
+      LANDING: "${LANDING:-}"
+      # MCP request logging to logs/<name>.log — on by default. Leave unset to
+      # let the admin (Logs page) toggle it; set true/false here to lock it.
+      MCP_LOG_REQUESTS: "${MCP_LOG_REQUESTS:-}"
+      # Admin password: blank = auto-generate (printed in the logs on boot).
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # Fill the default databases (store, agenda) with demo rows on first boot.
+      SEED_DEMO_DATA: "${SEED_DEMO_DATA:-true}"
+      # Optional: auto-create one database per student, e.g. MCP_DATABASES=a,b,c
+      MCP_DATABASES: "${MCP_DATABASES:-}"
+      MCP_STUDENT_TEMPLATE: "${MCP_STUDENT_TEMPLATE:-contacts}"
+
+    # Admin + MCP on the host at localhost only; public access is via TUNNEL.
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8080}:8080"
+
+    volumes:
+      - mcp_data:/data              # the only writable persistent path
+
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/python3", "-c",
+             "import os,socket; socket.create_connection(('127.0.0.1', int(os.environ.get('MCP_PORT','8080'))), timeout=2).close()"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  mcp_data:

@@ -1,0 +1,89 @@
+# Default values for mcp-sqlite-server.
+
+image:
+  repository: aparedero/mcp-sqlite-server
+  # Empty -> defaults to the chart's appVersion (see Chart.yaml). Override to
+  # pin a different tag, e.g. "latest" for the newest published build.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# SQLite uses a single ReadWriteOnce volume, so keep this at 1.
+replicaCount: 1
+
+admin:
+  # Empty → the server auto-generates a password and prints it in the logs:
+  #   kubectl logs deploy/<release>-mcp-sqlite-server | grep 'Admin pass'
+  # Set a value to pin it (stored in a Kubernetes Secret).
+  password: ""
+
+# Landing page at "/": "public" (lists MCP endpoints, no login), "private", or
+# "" to leave it to the admin panel toggle.
+landing:
+  mode: "public"
+
+# MCP request logging to logs/<name>.log, on by default. "true"/"false" locks
+# the admin (Logs page) toggle; "" leaves it up to the admin panel.
+logging:
+  mcpRequests: ""
+
+seed:
+  # true = default databases (store, agenda) come pre-filled with demo rows.
+  demoData: true
+
+# Auto-create one database per student on first boot, each from studentTemplate.
+databases: []        # e.g. [alice, bob, carol]
+studentTemplate: contacts   # one of: blank | contacts | store
+
+persistence:
+  enabled: true
+  size: 1Gi
+  storageClass: ""
+  accessMode: ReadWriteOnce
+
+service:
+  type: ClusterIP
+  port: 8080
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Optional public tunnel — runs inside the same container (no sidecar).
+tunnel:
+  mode: none                  # none | ngrok | cloudflare
+  ngrokAuthtoken: ""          # for mode: ngrok
+  ngrokDomain: ""             # optional reserved domain
+  cloudflareToken: ""         # for mode: cloudflare
+  # Secrets (ngrokAuthtoken / cloudflareToken) are stored in a Kubernetes Secret.
+
+# Optional Ingress (if you expose the admin/MCP endpoints through the cluster).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: mcp.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+livenessProbe:
+  tcpSocket:
+    port: 8080
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 4
+readinessProbe:
+  tcpSocket:
+    port: 8080
+  initialDelaySeconds: 3
+  periodSeconds: 10
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

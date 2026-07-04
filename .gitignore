@@ -1,0 +1,22 @@
+# Secrets and local runtime state
+.env
+.env.*
+!.env.example
+
+# SQLite databases and admin password live in the data volume / local data dir
+*.db
+*.db-wal
+*.db-shm
+data/
+admin_password.txt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editor swap/backup files
+*.swp
+*.swo
+*~

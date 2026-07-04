@@ -1,0 +1,9 @@
+# Runtime dependencies for the containerized MCP server only.
+# pyngrok is intentionally excluded: the container image bundles the
+# static ngrok/cloudflared binaries directly (see Dockerfile) and
+# entrypoint.py launches them as subprocesses, so the Python wrapper
+# is never needed.
+mcp>=1.9.0
+uvicorn>=0.29.0
+starlette>=0.37.0
+python-multipart>=0.0.9
