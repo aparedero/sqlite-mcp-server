@@ -44,6 +44,14 @@ spec:
               value: {{ .Values.studentTemplate | quote }}
             - name: TUNNEL
               value: {{ .Values.tunnel.mode | quote }}
+            {{- if .Values.tunnel.publicUrl }}
+            - name: PUBLIC_URL
+              value: {{ .Values.tunnel.publicUrl | quote }}
+            {{- end }}
+            {{- if .Values.tunnel.adminLocalOnly }}
+            - name: ADMIN_LOCAL_ONLY
+              value: {{ .Values.tunnel.adminLocalOnly | quote }}
+            {{- end }}
             {{- if .Values.landing.mode }}
             - name: LANDING
               value: {{ .Values.landing.mode | quote }}

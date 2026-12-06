@@ -29,3 +29,6 @@ STUDENT_TEMPLATE = os.environ.get("MCP_STUDENT_TEMPLATE", "contacts").strip() or
 RELOAD_ON_CHANGE = _flag("MCP_RELOAD_ON_CHANGE", "false")
 
 MAX_ROWS = int(os.environ.get("MCP_MAX_ROWS", "200"))
+
+# Largest file accepted by the upload/import forms (checked while streaming, before any inspection).
+MAX_UPLOAD_MB = max(1, int(os.environ.get("MCP_MAX_UPLOAD_MB", "50")))

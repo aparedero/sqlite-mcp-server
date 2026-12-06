@@ -11,7 +11,7 @@ from starlette.routing import Mount, Route
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import admin, assets, config, mcp_logging, registry, settings
-from .mcp_tools import build_mcp
+from .mcp_tools import build_http_app, build_mcp
 
 
 def _key_ok(scope, key: str) -> bool:
@@ -55,6 +55,8 @@ def schedule_reload(delay: float = 0.7) -> bool:
 def build_app() -> Starlette:
     names = registry.names()
     mcps = {name: build_mcp(name, enabled_tools=registry.enabled_tools(name)) for name in names}
+    # MCP SDK 2.x: build each ASGI app exactly once; session_manager only exists afterwards.
+    http_apps = {name: build_http_app(mcp) for name, mcp in mcps.items()}
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
@@ -63,12 +65,12 @@ def build_app() -> Starlette:
                 await stack.enter_async_context(mcp.session_manager.run())
             yield
 
-    def _mount(name, mcp):
-        app = _guard_mcp(mcp.streamable_http_app(), name)
+    def _mount(name, http_app):
+        app = _guard_mcp(http_app, name)
         app = mcp_logging.wrap(app, name, is_enabled=settings.logging_enabled)
         return Mount(f"/mcp-{name}", app=app)
 
-    routes = [_mount(name, mcp) for name, mcp in mcps.items()]
+    routes = [_mount(name, http_app) for name, http_app in http_apps.items()]
     routes += admin.build_routes(config.ADMIN_PATH)
     routes += [
         Route("/healthz", lambda r: JSONResponse({"status": "ok", "version": config.VERSION, "databases": names})),

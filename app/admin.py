@@ -1,4 +1,6 @@
+import asyncio
 import json
+import os
 import time
 from functools import wraps
 from urllib.parse import urlencode
@@ -10,7 +12,7 @@ import secrets
 import string
 import sqlite3
 
-from . import auth, config, csrf, database, diagram, mcp_logging, registry, server as _server, settings, templates
+from . import auth, config, csrf, database, diagram, mcp_logging, registry, server as _server, settings, templates, tunnel, upload
 from .tools_catalog import READ_TOOL_NAMES, TOOL_CATALOG, WRITE_TOOL_NAMES
 from .web import SQLITE_LOGO, esc, layout, mcp_modal, public_page
 
@@ -30,12 +32,24 @@ def _csrf_rejected(request):
     return _html(layout("Forbidden", body, p), status=403)
 
 
+def streams_body(fn):
+    """Mark a handler that reads the raw request body itself and checks X-CSRF-Token."""
+    fn.streams_body = True
+    return fn
+
+
 def guard(fn):
     @wraps(fn)
     async def wrapper(request):
+        if tunnel.admin_local_only() and tunnel.via_internet(request.headers):
+            return PlainTextResponse(
+                "403 Forbidden: the admin panel is not available through the public tunnel. "
+                "Open it locally (http://localhost:<port>/admin/) or set ADMIN_LOCAL_ONLY=false.",
+                status_code=403, headers=_NO_CACHE)
         if not auth.is_authorized(request):
             return auth.unauthorized()
-        if request.method in ("POST", "PUT", "PATCH") and csrf.is_form_request(request):
+        if (request.method in ("POST", "PUT", "PATCH") and not getattr(fn, "streams_body", False)
+                and csrf.is_form_request(request)):
             form = await request.form()
             if not csrf.verify(request, form.get(csrf.FIELD_NAME)):
                 return _csrf_rejected(request)
@@ -89,6 +103,120 @@ def _mcp_client_data(request, include_keys: bool) -> list:
             "api_key": key,
         })
     return out
+
+
+_DROPZONE_CSS = """
+<style>
+.dropzone { border:2px dashed var(--line); border-radius:14px; padding:28px 18px; text-align:center;
+  background:var(--surface-2); cursor:pointer; transition:border-color .15s, background .15s; }
+.dropzone:hover, .dropzone:focus-visible, .dropzone.over { border-color:var(--brand); background:var(--brand-soft); outline:none; }
+.dropzone .dz-big { font-size:16px; font-weight:600; }
+.dropzone .dz-sub { color:var(--muted); font-size:12.5px; margin-top:6px; }
+.dz-bar { height:6px; border-radius:6px; background:var(--line-2); overflow:hidden; margin:12px 0 0; }
+.dz-bar > i { display:block; height:100%; width:0; background:var(--brand); transition:width .1s; }
+</style>"""
+
+
+def _dropzone_card(request) -> str:
+    p = _prefix(request)
+    token = request.scope.get("_csrf_token", "")
+    return f"""{_DROPZONE_CSS}
+    <div class="card" id="dzCard" data-url="{p}/api/upload" data-csrf="{esc(token)}"
+         data-max="{upload.max_bytes()}" data-admin="{p}">
+      <h2>Upload a database &rarr; new MCP server</h2>
+      <div class="dropzone" id="dz" tabindex="0" role="button"
+           aria-label="Drop a SQLite file here or press Enter to choose one">
+        <div class="dz-big">Drag &amp; drop a SQLite file here</div>
+        <div class="dz-sub">or click to choose &middot; any file name or extension &middot; up to {config.MAX_UPLOAD_MB} MB</div>
+        <input type="file" id="dzFile" hidden>
+      </div>
+      <div class="row" id="dzForm" hidden style="margin-top:14px">
+        <div><label>Server name <span class="muted" id="dzInfo"></span></label>
+          <input id="dzName" maxlength="31" autocomplete="off" placeholder="my-database"></div>
+        <div class="shrink"><label>&nbsp;</label><button type="button" id="dzGo">Upload &amp; publish</button></div>
+        <div class="shrink"><label>&nbsp;</label><button type="button" class="ghost" id="dzCancel">Cancel</button></div>
+      </div>
+      <div class="dz-bar" id="dzBar" hidden><i></i></div>
+      <div class="flash" id="dzMsg" hidden style="margin-top:12px"></div>
+      <p class="hint">The file is identified by its <b>content</b>, not its name: a real SQLite database or a
+         SQL script. It is inspected inside an isolated, resource-limited process and nothing in it is run by
+         the server; if it is not valid it is rejected and nothing is published. On success it becomes the
+         endpoint <code>/mcp-&lt;name&gt;/mcp</code>. The file on your machine is never modified.</p>
+    </div>
+    <script>
+    (function () {{
+      var card = document.getElementById('dzCard'); if (!card) return;
+      var $ = function (id) {{ return document.getElementById(id); }};
+      var dz = $('dz'), input = $('dzFile'), form = $('dzForm'), nameEl = $('dzName'), info = $('dzInfo'),
+          go = $('dzGo'), cancel = $('dzCancel'), bar = $('dzBar'), msg = $('dzMsg');
+      var MAX = parseInt(card.dataset.max, 10), RE = /^[a-z0-9][a-z0-9_-]{{0,30}}$/, file = null, busy = false;
+      function say(text, err) {{ msg.hidden = !text; msg.textContent = text || ''; msg.className = 'flash' + (err ? ' err' : ''); }}
+      function fmt(n) {{ return n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }}
+      function slug(fn) {{
+        var b = fn.replace(/\\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
+                  .replace(/^[^a-z0-9]+/, '').replace(/[-_]+$/, '').slice(0, 31);
+        return b || 'upload';
+      }}
+      function stage(f) {{
+        if (!f || busy) return;
+        file = f; nameEl.value = slug(f.name); info.textContent = '\u00b7 ' + f.name + ' (' + fmt(f.size) + ')';
+        form.hidden = false; bar.hidden = true;
+        say(f.size > MAX ? 'That file is ' + fmt(f.size) + ', over the ' + fmt(MAX) + ' limit.' : '', true);
+        nameEl.focus(); nameEl.select();
+      }}
+      function reset() {{ file = null; input.value = ''; form.hidden = true; bar.hidden = true; say(''); }}
+      dz.addEventListener('click', function () {{ if (!busy) input.click(); }});
+      dz.addEventListener('keydown', function (e) {{ if ((e.key === 'Enter' || e.key === ' ') && !busy) {{ e.preventDefault(); input.click(); }} }});
+      input.addEventListener('change', function () {{ stage(input.files[0]); }});
+      ['dragenter', 'dragover'].forEach(function (t) {{ dz.addEventListener(t, function (e) {{ e.preventDefault(); dz.classList.add('over'); }}); }});
+      ['dragleave', 'drop'].forEach(function (t) {{ dz.addEventListener(t, function (e) {{ e.preventDefault(); dz.classList.remove('over'); }}); }});
+      dz.addEventListener('drop', function (e) {{ stage(e.dataTransfer.files[0]); }});
+      ['dragover', 'drop'].forEach(function (t) {{ window.addEventListener(t, function (e) {{ e.preventDefault(); }}); }});
+      cancel.addEventListener('click', reset);
+      nameEl.addEventListener('keydown', function (e) {{ if (e.key === 'Enter') go.click(); }});
+      function waitForServer(name, adminBase, note) {{
+        var tries = 0;
+        function done() {{ location.href = adminBase + '/?msg=' + encodeURIComponent(note); }}
+        function retry() {{ if (++tries > 30) done(); else setTimeout(poll, 700); }}
+        function poll() {{
+          fetch('/healthz', {{cache: 'no-store'}}).then(function (r) {{ return r.json(); }}).then(function (j) {{
+            if ((j.databases || []).indexOf(name) !== -1) done(); else retry();
+          }}).catch(retry);
+        }}
+        setTimeout(poll, 900);
+      }}
+      go.addEventListener('click', function () {{
+        if (!file || busy) return;
+        var name = nameEl.value.trim();
+        if (!RE.test(name)) {{ say('Use 1-31 lowercase letters, digits, - or _, starting with a letter or digit.', true); return; }}
+        if (file.size > MAX) {{ say('That file is over the ' + fmt(MAX) + ' limit.', true); return; }}
+        busy = true; go.disabled = true; bar.hidden = false; bar.firstElementChild.style.width = '0'; say('Uploading\u2026');
+        var xhr = new XMLHttpRequest();
+        xhr.open('PUT', card.dataset.url + '?name=' + encodeURIComponent(name));
+        xhr.setRequestHeader('X-CSRF-Token', card.dataset.csrf);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.upload.onprogress = function (e) {{
+          if (!e.lengthComputable) return;
+          bar.firstElementChild.style.width = (100 * e.loaded / e.total) + '%';
+          if (e.loaded === e.total) say('Checking the file in an isolated sandbox\u2026');
+        }};
+        xhr.onerror = function () {{ busy = false; go.disabled = false; say('Network error while uploading.', true); }};
+        xhr.onload = function () {{
+          var r = {{}}; try {{ r = JSON.parse(xhr.responseText); }} catch (e) {{}}
+          if (xhr.status >= 200 && xhr.status < 300 && r.ok) {{
+            var note = "Published '" + r.name + "' (" + r.kind + ', ' + r.tables.length + ' table' + (r.tables.length === 1 ? '' : 's') + ') at ' + r.endpoint + '.';
+            say(note + (r.reloading ? ' Starting the endpoint\u2026' : ' Restart the server to expose it.'), false);
+            if (r.reloading) waitForServer(r.name, card.dataset.admin, note);
+            else location.href = card.dataset.admin + '/?msg=' + encodeURIComponent(note);
+          }} else {{
+            busy = false; go.disabled = false; bar.hidden = true;
+            say(r.error || ('Upload failed (HTTP ' + xhr.status + ').'), true);
+          }}
+        }};
+        xhr.send(file);
+      }});
+    }})();
+    </script>"""
 
 
 _ROW_COLORS = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
@@ -193,6 +321,7 @@ async def dashboard(request):
       <div class="stat"><b>{total_tables}</b><span>Tables total</span></div>
       <div class="stat"><b>{total_records}</b><span>Records total</span></div>
     </div>
+    {_dropzone_card(request)}
     <div class="card">
       <h2>MCP servers</h2>
       <table>
@@ -219,10 +348,89 @@ async def dashboard(request):
       <p class="hint">Templates run from level 1 (a single table) to level 5 (multiple relationships) for
          progressively harder SQL exercises. Create many at once via the API — one database per student.</p>
     </div>
+    {_publish_card(request)}
     {_landing_card(request)}"""
     body += mcp_modal(_mcp_client_data(request, include_keys=True))
     msg, err = _flash(request)
     return _html(layout("Servers", body, p, msg, err))
+
+_ENV_SNIPPETS = {
+    "cloudflare-quick": "TUNNEL=cloudflare-quick      # no account, no token: random https://….trycloudflare.com URL",
+    "ngrok": "TUNNEL=ngrok\nNGROK_AUTHTOKEN=<your token>   # dashboard.ngrok.com\nNGROK_DOMAIN=<optional reserved domain>",
+    "cloudflare": "TUNNEL=cloudflare\nTUNNEL_TOKEN=<tunnel token>      # Zero Trust > Networks > Tunnels\nPUBLIC_URL=https://<your-hostname>",
+}
+
+
+def _publish_card(request) -> str:
+    p = _prefix(request)
+    st = tunnel.status()
+    dbs = registry.list_all()
+    open_dbs = [d for d in dbs if not d["auth_required"]]
+    url, mode = st["public_url"], st["mode"]
+
+    if mode == "none" and not url:
+        snippets = "".join(
+            f'<p class="hint" style="margin-bottom:4px"><b>{esc(label)}</b></p><pre>{esc(_ENV_SNIPPETS[key])}</pre>'
+            for key, label in (("cloudflare-quick", "Fastest: Cloudflare quick tunnel"),
+                               ("ngrok", "ngrok"), ("cloudflare", "Cloudflare named tunnel (your own domain)")))
+        status_html = (f'<p class="hint" style="margin-top:0"><span class="pill">local only</span> '
+                       f'Nothing is published yet. Set one of these in <code>.env</code> (or the container '
+                       f'environment) and restart; the tunnel runs inside this same container:</p>{snippets}')
+    elif not url:
+        status_html = (f'<p class="hint" style="margin-top:0"><span class="pill">{esc(mode)}</span> '
+                       'Tunnel configured but no public URL yet. It can take a few seconds to start; reload this '
+                       'page. If it never appears, check the container logs and your token.</p>')
+    else:
+        lines = ""
+        for d in dbs:
+            ep = f"{url}{d['endpoint']}"
+            key = registry.api_key(d["name"])
+            cmd = f"claude mcp add --transport http mcp-{d['name']} {ep}"
+            if key:
+                cmd += f' --header "Authorization: Bearer {key}"'
+            lock = ('<span class="lock">API key</span>' if key else '<span class="lock open">open</span>')
+            lines += (f'<tr><td>{esc(d["name"])}</td><td><code>{esc(ep)}</code> {lock}</td>'
+                      f'<td><code style="font-size:11px">{esc(cmd)}</code></td></tr>')
+        status_html = (f'<p class="hint" style="margin-top:0"><span class="pill">{esc(mode)}</span> '
+                       f'Public URL: <a href="{esc(url)}/healthz" target="_blank"><code>{esc(url)}</code></a></p>'
+                       f'<table><thead><tr><th>Server</th><th>Public MCP endpoint</th><th>Claude Code command</th></tr></thead>'
+                       f'<tbody>{lines or "<tr><td colspan=3 class=muted>No databases yet.</td></tr>"}</tbody></table>')
+
+    warn = ""
+    if open_dbs and (mode != "none" or url):
+        names = ", ".join(esc(d["name"]) for d in open_dbs)
+        warn = (f'<div class="flash err" style="margin-top:14px"><b>{len(open_dbs)} server(s) have no API key</b> '
+                f'({names}). Anyone who learns the public URL can query them, and change them if write tools are on. '
+                f'<form class="inline" method="post" action="{p}/tunnel/secure" style="margin-left:8px">'
+                f'{csrf.field(request)}<button class="sm">Protect them with API keys</button></form></div>')
+    elif open_dbs:
+        warn = (f'<p class="hint">{len(open_dbs)} server(s) currently need no API key. Protect them before '
+                f'publishing (open a database and set a key, or publish and use the button that appears).</p>')
+
+    lock_note = ("The admin panel is <b>not reachable through the tunnel</b> (only from this machine)."
+                 if st["admin_local_only"] else
+                 "<b>The admin panel is reachable through the tunnel</b> because ADMIN_LOCAL_ONLY=false; "
+                 "make sure ADMIN_PASSWORD is strong.")
+    return f"""
+    <div class="card">
+      <h2>Publish on the internet</h2>
+      {status_html}{warn}
+      <p class="hint">{lock_note} Remote people connect with the endpoint above plus the API key
+         (<code>Authorization: Bearer &lt;key&gt;</code> or <code>X-API-Key</code>).</p>
+    </div>"""
+
+
+@guard
+async def tunnel_secure(request):
+    n = 0
+    for d in registry.list_all():
+        if not d["auth_required"]:
+            registry.set_api_key(d["name"], _gen_key())
+            n += 1
+    msg = (f"API keys generated for {n} server(s). Open Config to copy them." if n
+           else "Every server already has an API key.")
+    return _redirect(request, "/", msg)
+
 
 
 def _landing_card(request) -> str:
@@ -863,52 +1071,85 @@ async def diagram_page(request):
 
 
 @guard
+@streams_body
+async def api_upload(request):
+    """PUT /api/upload?name=<name>: raw file body streamed to the sandboxed importer."""
+    if not csrf.verify(request, request.headers.get("x-csrf-token")):
+        return JSONResponse({"ok": False, "error": "Security token missing or expired; reload the page."},
+                            status_code=403)
+    name = (request.query_params.get("name") or "").strip()
+    if not registry.valid_name(name):
+        return JSONResponse({"ok": False, "error": "Invalid name. Use 1-31 lowercase letters, digits, '-' "
+                             "or '_', starting with a letter or digit."}, status_code=400)
+    if name in registry.names():
+        return JSONResponse({"ok": False, "error": f"Database '{name}' already exists."}, status_code=409)
+    try:
+        declared = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        declared = 0
+    if declared > upload.max_bytes():
+        return JSONResponse({"ok": False, "error": str(upload.too_large())}, status_code=413)
+    staged = None
+    try:
+        staged = await upload.save_stream(request.stream())
+        result = await asyncio.to_thread(registry.import_upload, name, staged)
+    except upload.TooLarge as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=413)
+    except FileExistsError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
+    except ValueError as e:  # UploadError is a ValueError
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    finally:
+        if staged and os.path.exists(staged):
+            os.remove(staged)
+    return JSONResponse({"ok": True, "name": name, "endpoint": f"/mcp-{name}/mcp",
+                         "reloading": _server.schedule_reload(), **result}, status_code=201)
+
+
+@guard
 async def import_page(request):
     p = _prefix(request)
     if request.method == "POST":
+        # No-JavaScript fallback: same sandboxed pipeline as the drag & drop uploader.
         form = await request.form()
         name = (form.get("name") or "").strip()
-        upload = form.get("file")
+        up = form.get("file")
+        staged = None
         try:
-            sql_text = ""
-            if upload is not None and hasattr(upload, "read"):
-                header = await upload.read(16)
-                await upload.seek(0)
-                if header == b"SQLite format 3\x00":
-                    registry.import_sqlite_file(name, upload.file)
-                    return _redirect(request, "/", f"Imported '{name}' as a new MCP server.{_reload_note()}")
-                data = await upload.read()
-                try:
-                    sql_text = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    sql_text = data.decode("latin-1", "replace")
-            if not sql_text.strip():
-                sql_text = form.get("sql") or ""
-            registry.import_sql(name, sql_text)
+            if up is not None and hasattr(up, "read") and getattr(up, "filename", ""):
+                staged = upload.save_fileobj(up.file)
+            elif (form.get("sql") or "").strip():
+                staged = upload.save_text(form.get("sql"))
+            else:
+                raise upload.UploadError("Choose a file or paste some SQL.")
+            registry.import_upload(name, staged)
             return _redirect(request, "/", f"Imported '{name}' as a new MCP server.{_reload_note()}")
         except Exception as e:
             return _redirect(request, "/import", f"Import failed: {e}", err=True)
+        finally:
+            if staged and os.path.exists(staged):
+                os.remove(staged)
 
     body = f"""
-    <p class="eyebrow">Import a <b>.sql</b> script or a real <b>.db / .sqlite</b> file as a new MCP server — runs fully offline</p>
+    <p class="eyebrow">Import a <b>SQLite database</b> or a <b>SQL script</b> as a new MCP server &mdash; runs fully offline</p>
+    {_dropzone_card(request)}
     <div class="card">
-      <h2>Import database</h2>
+      <h2>Or use the classic form (no JavaScript needed)</h2>
       <form method="post" action="{p}/import" enctype="multipart/form-data">
         {csrf.field(request)}
         <div class="row">
           <div><label>New database name</label><input name="name" placeholder="imported01" required></div>
-          <div class="shrink"><label>File</label><input type="file" name="file" accept=".sql,.txt,.db,.sqlite,.sqlite3"></div>
+          <div class="shrink"><label>File</label><input type="file" name="file"></div>
         </div>
-        <label style="margin-top:14px">…or paste SQL directly</label>
+        <label style="margin-top:14px">&hellip;or paste SQL directly</label>
         <textarea name="sql" placeholder="CREATE TABLE ...;&#10;INSERT INTO ... ;"></textarea>
         <p><button type="submit">Import</button></p>
       </form>
-      <p class="hint">A <code>.sql</code> file runs with foreign-key checks off so any dump order works.
-         A real <code>.db</code>/<code>.sqlite</code> file is detected automatically from its contents
-         (not its extension) and copied in as-is, integrity-checked first.
-         Either way the upload becomes an <b>independent copy inside the container</b> — the file on
-         your machine is never modified and nothing is ever written back to it. Regenerate later
-         restores this same copy.</p>
+      <p class="hint">Whatever the extension, the content decides: a binary SQLite file is integrity-checked
+         read-only; a SQL script is replayed into a scratch database with <code>ATTACH</code>, <code>VACUUM</code>,
+         virtual tables and extension functions blocked. Both checks run in an isolated process, and the result
+         is an <b>independent copy</b>; <b>Regenerate</b> restores this same copy. Files over ~30 MB
+         should use the drag &amp; drop box above (it streams straight to disk).</p>
     </div>"""
     msg, err = _flash(request)
     return _html(layout("Import", body, p, msg, err))
@@ -966,6 +1207,7 @@ async def api_status(request):
     ]
     return JSONResponse({
         "mcp_servers": len(servers),
+        "tunnel": tunnel.status(),
         "total_tables": sum(s["tables"] for s in servers),
         "total_records": sum(s["records"] for s in servers),
         "servers": servers,
@@ -1076,7 +1318,9 @@ def build_routes(prefix: str):
         (f"{prefix}/", dashboard, ["GET"]),
         (f"{prefix}/db/create", db_create, ["POST"]),
         (f"{prefix}/import", import_page, ["GET", "POST"]),
+        (f"{prefix}/api/upload", api_upload, ["PUT", "POST"]),
         (f"{prefix}/settings", settings_toggle, ["POST"]),
+        (f"{prefix}/tunnel/secure", tunnel_secure, ["POST"]),
         (f"{prefix}/db/{{name}}", db_view, ["GET"]),
         (f"{prefix}/db/{{name}}/diagram", diagram_page, ["GET"]),
         (f"{prefix}/db/{{name}}/apikey", db_apikey, ["POST"]),

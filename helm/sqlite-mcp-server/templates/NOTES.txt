@@ -16,6 +16,10 @@ SQLite MCP Server {{ .Chart.AppVersion }} installed as release "{{ .Release.Name
 {{- if ne .Values.tunnel.mode "none" }}
 
 3. Public tunnel: {{ .Values.tunnel.mode }} (runs inside the app container).
+   {{- if eq .Values.tunnel.mode "cloudflare-quick" }}
+   The random public URL is printed in the logs (kubectl logs ... | grep 'public URL')
+   and shown in the admin panel under "Publish on the internet".
+   {{- end }}
    {{- if eq .Values.tunnel.mode "cloudflare" }}
    Point the tunnel's public hostname at http://localhost:8080 in the
    Cloudflare Zero Trust dashboard.

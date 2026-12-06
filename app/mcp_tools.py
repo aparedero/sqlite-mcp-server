@@ -1,20 +1,25 @@
 import json
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import config, database, registry
 from .tools_catalog import ALL_TOOL_NAMES
 
+# MCP SDK 2.x: these settings are passed to streamable_http_app(), not to the constructor.
 # host header check off, we're behind arbitrary tunnel domains; api key handles access
 _OPEN_TRANSPORT_SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 
-def build_mcp(name: str, enabled_tools=None) -> FastMCP:
+def build_http_app(mcp: MCPServer):
+    """Streamable-HTTP ASGI app for one database (stateless, mounted under /mcp-<name>)."""
+    return mcp.streamable_http_app(stateless_http=True, transport_security=_OPEN_TRANSPORT_SECURITY)
+
+
+def build_mcp(name: str, enabled_tools=None) -> MCPServer:
     enabled = set(ALL_TOOL_NAMES) if enabled_tools is None else set(enabled_tools)
     path = registry.db_path(name)
-    mcp = FastMCP(f"mcp-{name}", website_url=config.REPO_URL, stateless_http=True,
-                  transport_security=_OPEN_TRANSPORT_SECURITY)
+    mcp = MCPServer(f"mcp-{name}", website_url=config.REPO_URL, version=config.VERSION)
 
     def conn():
         return database.connect(path)

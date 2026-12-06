@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-import json
 import os
 import subprocess
 import sys
 import threading
 import time
-import urllib.request
 
 os.environ.setdefault("MCP_RELOAD_ON_CHANGE", "true")
 os.environ.setdefault("HOME", "/tmp")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import auth, config, registry, server  # noqa: E402
+from app import auth, config, registry, server, tunnel, upload  # noqa: E402
 
 NGROK_BIN = "/usr/local/bin/ngrok"
 CLOUDFLARED_BIN = "/usr/local/bin/cloudflared"
@@ -33,10 +31,22 @@ def _proc_running(comm: str) -> bool:
 
 
 def _start_tunnel():
-    mode = os.environ.get("TUNNEL", "none").strip().lower()
-    if mode in ("", "none", "off", "false"):
+    raw = os.environ.get("TUNNEL", "none").strip().lower()
+    if raw in ("", "none", "off", "false"):
+        return None
+    mode = tunnel.mode()
+    if mode == "none":
+        print(f"[tunnel] unknown TUNNEL='{raw}', expected none|ngrok|cloudflare|cloudflare-quick.", flush=True)
         return None
     env = dict(os.environ, HOME="/tmp")
+
+    if mode == "cloudflare-quick":
+        if _proc_running("cloudflared"):
+            return {"mode": mode, "reused": True}
+        log = open(tunnel.QUICK_LOG, "ab")  # cloudflared prints the random public URL here
+        cmd = [CLOUDFLARED_BIN, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{config.PORT}"]
+        subprocess.Popen(cmd, env=env, stdout=log, stderr=log)
+        return {"mode": mode, "reused": False}
 
     if mode == "ngrok":
         if not env.get("NGROK_AUTHTOKEN", "").strip():
@@ -62,25 +72,20 @@ def _start_tunnel():
         subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"mode": "cloudflare", "reused": False}
 
-    print(f"[tunnel] unknown TUNNEL='{mode}' — expected none|ngrok|cloudflare.", flush=True)
     return None
 
 
-def _print_ngrok_url() -> None:
-    for _ in range(15):
+def _print_public_url(label: str, tries: int = 30) -> None:
+    for _ in range(tries):
         time.sleep(1)
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:4040/api/tunnels", timeout=2) as r:
-                data = json.load(r)
-            for t in data.get("tunnels", []):
-                if t.get("public_url", "").startswith("https"):
-                    print(f"[tunnel] ngrok public URL: {t['public_url']}", flush=True)
-                    return
-        except Exception:
-            continue
+        url = tunnel.public_url()
+        if url:
+            print(f"[tunnel] {label} public URL: {url}", flush=True)
+            return
+    print(f"[tunnel] {label}: no public URL after {tries}s, check the container logs / your token.", flush=True)
 
 
-def _banner(tunnel) -> None:
+def _banner(tun) -> None:
     pw = auth.current_password()
     source = "ADMIN_PASSWORD env var" if auth.password_is_from_env() else "auto-generated (edit admin_password.txt or set ADMIN_PASSWORD)"
     line = "=" * 62
@@ -93,11 +98,13 @@ def _banner(tunnel) -> None:
     print(f"  Admin user  : {config.ADMIN_USER}", flush=True)
     print(f"  Admin pass  : {pw}", flush=True)
     print(f"                ({source})", flush=True)
-    if tunnel:
-        state = "already running" if tunnel.get("reused") else "started"
-        print(f"  Tunnel      : {tunnel['mode']} ({state})", flush=True)
-        if tunnel.get("domain"):
-            print(f"                https://{tunnel['domain']}", flush=True)
+    if tun:
+        state = "already running" if tun.get("reused") else "started"
+        print(f"  Tunnel      : {tun['mode']} ({state})", flush=True)
+        if tun.get("domain"):
+            print(f"                https://{tun['domain']}", flush=True)
+        if tunnel.admin_local_only():
+            print("  Admin panel : NOT reachable through the tunnel (ADMIN_LOCAL_ONLY)", flush=True)
     print(f"  Databases   : {', '.join(dbs) if dbs else '(none)'}", flush=True)
     for name in dbs:
         print(f"    - {name}: http://{config.HOST}:{config.PORT}/mcp-{name}/mcp", flush=True)
@@ -107,10 +114,12 @@ def _banner(tunnel) -> None:
 def main() -> None:
     os.makedirs(config.DATA_DIR, exist_ok=True)
     registry.ensure_defaults()
-    tunnel = _start_tunnel()
-    _banner(tunnel)
-    if tunnel and tunnel["mode"] == "ngrok" and not tunnel.get("reused"):
-        threading.Thread(target=_print_ngrok_url, daemon=True).start()
+    upload.cleanup_stale()
+    tun = _start_tunnel()
+    _banner(tun)
+    if tun and not tun.get("reused") and tun["mode"] in ("ngrok", "cloudflare-quick"):
+        label = "ngrok" if tun["mode"] == "ngrok" else "Cloudflare quick tunnel"
+        threading.Thread(target=_print_public_url, args=(label,), daemon=True).start()
     server.run()
 
 

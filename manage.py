@@ -21,6 +21,8 @@ def print_config(base_url: str | None) -> None:
         servers = {f"mcp-{n}": {"type": "http", "url": f"{base_url}/mcp-{n}/mcp"} for n in dbs}
         print("\n  Add to .mcp.json in your project root:\n")
         print(json.dumps({"mcpServers": servers}, indent=2))
+        print("\n  Visual Studio Code: add to .vscode/mcp.json (note the 'servers' key):\n")
+        print(json.dumps({"servers": servers}, indent=2))
     else:
         print("\n  Local endpoints:")
         for n in dbs:

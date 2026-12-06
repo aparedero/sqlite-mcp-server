@@ -12,10 +12,17 @@ number of SQLite databases into live MCP endpoints, plus a password-protected
 the data.
 
 - Every SQLite file is its own MCP server at `/mcp-<name>/mcp`.
-- Admin panel at `/admin`: create databases from a template, import a `.sql`
-  script or a real `.db`/`.sqlite` file, edit rows, run SQL, regenerate with
-  one click, and export/back up any database as a `.db` file or a portable
-  `.sql` dump.
+- Built on the **MCP Python SDK 2.x** (Streamable HTTP, stateless).
+- Admin panel at `/admin`: create databases from a template, **drag & drop any
+  SQLite file (or SQL script) to publish it as a new MCP endpoint**, browse and
+  edit rows, run SQL, regenerate with one click, and export/back up any
+  database as a `.db` file or a portable `.sql` dump.
+- Uploads are identified by their **content, never their extension**, and are
+  inspected in an isolated, resource-limited process before anything is
+  published (see [Uploading a database](#uploading-a-database)).
+- Publish to the internet in one setting: a Cloudflare quick tunnel (no account),
+  ngrok, or a named Cloudflare tunnel, with the admin panel kept off the public
+  URL by default.
 - SQL console with a live table/column sidebar (click to insert a query),
   execution time, `EXPLAIN QUERY PLAN`, and a multi-statement script mode.
 - Interactive schema diagram — click any table to jump straight to its rows.
@@ -57,10 +64,46 @@ docker compose logs app | grep "Admin pass"
 
 Same admin panel and endpoints as above, plus whatever you set in `.env`.
 
-## Remote access: ngrok / Cloudflare
+## Uploading a database
+
+Open the admin panel and drag a file onto the **Upload a database** box on the
+home page (or click it to browse). Name the server, press **Upload & publish**, and
+it is live at `/mcp-<name>/mcp` a few seconds later. The same box is on
+`/admin/import`, which also keeps a classic no-JavaScript form and a paste-SQL box.
+
+What is accepted, by content (the file name or extension can be anything, even none):
+
+| Content | How it is checked | Result |
+|---------|-------------------|--------|
+| A real SQLite database | Header and structure validated, then opened **read-only and immutable** with `trusted_schema` off, extension loading off, and an authorizer that only allows `SELECT` plus a few harmless pragmas; `PRAGMA quick_check` must pass | The file itself becomes the database |
+| A SQL script (UTF-8 text) | Replayed statement by statement into a **scratch database** with `ATTACH`, `DETACH`, `VACUUM`, `REINDEX`, `ANALYZE`, virtual tables and extension functions refused | The scratch database becomes the served database |
+| Anything else (binary data, shell scripts, HTML, corrupt or truncated databases) | Rejected | Nothing is published |
+
+Safety measures around that check:
+
+- The upload is streamed to a private staging file inside the data volume with a hard
+  size cap (`MCP_MAX_UPLOAD_MB`, default 50), so it cannot exhaust memory or `/tmp`.
+- The server process never opens or runs the content. A separate `python -I` process does,
+  with an empty environment, a throwaway directory, CPU, memory, file-size and open-file
+  limits, and a wall-clock timeout. A crash or hang there cannot affect the server.
+- Databases that contain virtual tables (for example FTS) are refused.
+- The upload endpoint needs the admin login and an `X-CSRF-Token` header, and the admin
+  panel is not reachable through a public tunnel unless you opt in (below).
+- The file on your machine is never modified; the container keeps an independent copy that
+  **Regenerate** restores.
+
+## Remote access: publish on the internet
 
 The tunnel runs **inside the same container**, no sidecar, no second image.
-Pick it with `TUNNEL` in `.env`, then `docker compose up -d`:
+Pick it with `TUNNEL` in `.env`, then `docker compose up -d`. The admin panel's
+**Publish on the internet** card then shows the public URL, every public endpoint with a
+ready-to-paste `claude mcp add` command, and a one-click **Protect them with API keys**
+button for servers that are still open.
+
+```bash
+# Fastest: Cloudflare quick tunnel. No account, no token, random https://<words>.trycloudflare.com URL
+TUNNEL=cloudflare-quick
+```
 
 ```bash
 # ngrok
@@ -76,10 +119,20 @@ TUNNEL=cloudflare
 TUNNEL_TOKEN=xxxxxxxx
 ```
 
-Check `docker compose logs app` for the ngrok public URL, or use the hostname
-you routed in Cloudflare. Your endpoints are then `https://<your-domain>/mcp-<name>/mcp`.
-Leave `TUNNEL=none` (the default) to stay local-only, the admin panel is
-always reachable at `http://localhost:8080/admin` regardless.
+Check `docker compose logs app` (look for `public URL`) or the admin panel for the public
+URL. For a named Cloudflare tunnel also set `PUBLIC_URL=https://<your-hostname>` so the panel
+can show it. Your endpoints are then `https://<public-url>/mcp-<name>/mcp`.
+Leave `TUNNEL=none` (the default) to stay local-only.
+
+**Before sharing a URL**
+
+- Give each server an API key (admin panel, or the one-click button). Clients then send
+  `Authorization: Bearer <key>` or `X-API-Key: <key>`. Keys are per database.
+- While a tunnel is active the admin panel answers **403 to anything that arrives through the
+  tunnel** and stays available at `http://localhost:8080/admin`. Set `ADMIN_LOCAL_ONLY=false`
+  only if you really want to administer remotely, and then set a strong `ADMIN_PASSWORD`.
+- Quick tunnel URLs change on every restart of the tunnel; use ngrok with a reserved domain or a
+  named Cloudflare tunnel for a stable address.
 
 ## Kubernetes (Helm)
 
@@ -102,10 +155,27 @@ or `--set tunnel.mode=ngrok --set tunnel.ngrokAuthtoken=…`. Keep
 |----------|---------|---------|
 | `ADMIN_PASSWORD` | auto-generated | Fixed admin password; otherwise printed in the logs on boot |
 | `SEED_DEMO_DATA` | `true` in compose | Pre-fill the default databases (`store`, `agenda`) with demo rows |
-| `TUNNEL` | `none` | `none` \| `ngrok` \| `cloudflare` |
+| `TUNNEL` | `none` | `none` \| `cloudflare-quick` \| `ngrok` \| `cloudflare` |
+| `PUBLIC_URL` | empty | Public base URL, needed only for a named Cloudflare tunnel |
+| `ADMIN_LOCAL_ONLY` | `true` with a tunnel, else `false` | Refuse `/admin` for traffic that arrives through a tunnel or proxy |
+| `MCP_MAX_UPLOAD_MB` | `50` | Largest file the upload box accepts |
 | `LANDING` | public | `public` or `private` home page at `/` |
 
 See `.env.example` for the full list of tunnel and admin options.
+
+## Upgrading from 1.x
+
+2.0.0 moves to the MCP Python SDK 2.x (`mcp>=2,<3`). Existing data volumes work unchanged:
+databases keep serving, and **Regenerate** on a database imported with 1.x now replays its
+script inside the sandbox. Clients need no change; the endpoints are the same. If you run the
+code outside Docker, install `requirements.txt` again (the 1.x SDK is not compatible).
+
+## Development
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests -v   # sandbox, upload and tunnel tests
+```
 
 ## License
 

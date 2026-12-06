@@ -26,7 +26,7 @@ COPY --from=ngrok/ngrok:3 /bin/ngrok /usr/local/bin/ngrok
 COPY --from=cloudflare/cloudflared:latest /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 
 LABEL org.opencontainers.image.title="SQLite MCP Server" \
-      org.opencontainers.image.version="1.0.0" \
+      org.opencontainers.image.version="2.0.0" \
       org.opencontainers.image.authors="aparedero" \
       org.opencontainers.image.source="https://github.com/aparedero/sqlite-mcp-server" \
       org.opencontainers.image.url="https://github.com/aparedero/sqlite-mcp-server" \

@@ -2,10 +2,10 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import threading
+from contextlib import closing
 
-from . import config, database, templates
+from . import config, database, templates, upload
 from .tools_catalog import ALL_TOOL_NAMES
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
@@ -76,7 +76,7 @@ def info(name: str) -> dict:
     tables = database.list_tables(path) if exists else []
     counts = {}
     if exists:
-        with database.connect(path) as conn:
+        with closing(database.connect(path)) as conn:
             for t in tables:
                 counts[t] = conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
     return {
@@ -149,67 +149,48 @@ def create(name: str, template: str = templates.DEFAULT_TEMPLATE, with_seed: boo
 
 
 def _import_file(name: str) -> str:
+    """Legacy (v1.x) imported-script source; kept only so old data can still be regenerated."""
     return os.path.join(config.DATA_DIR, f"{name}.import.sql")
-
-
-def import_sql(name: str, sql_text: str) -> None:
-    with _LOCK:
-        _check_new_name(name)
-        if not sql_text or not sql_text.strip():
-            raise ValueError("No SQL provided.")
-        os.makedirs(config.DATA_DIR, exist_ok=True)
-        path = db_path(name)
-        conn = sqlite3.connect(path)
-        try:
-            conn.execute("PRAGMA foreign_keys = OFF")
-            conn.executescript(sql_text)
-            conn.commit()
-        except Exception:
-            conn.close()
-            if os.path.exists(path):
-                os.remove(path)
-            raise
-        conn.close()
-        with open(_import_file(name), "w", encoding="utf-8") as fh:
-            fh.write(sql_text)
-        meta = _load_meta()
-        meta[name] = {"template": "imported"}
-        _save_meta(meta)
 
 
 def _import_db_file(name: str) -> str:
     return os.path.join(config.DATA_DIR, f"{name}.import.db")
 
 
-def _looks_like_sqlite(src) -> bool:
-    pos = src.tell()
-    header = src.read(len(_SQLITE_MAGIC))
-    src.seek(pos)
-    return header == _SQLITE_MAGIC
+def _install_database(name: str, validated: str, label: str) -> None:
+    """Keep a pristine copy (used by Regenerate) and publish a working copy."""
+    pristine = _import_db_file(name)
+    os.replace(validated, pristine)
+    shutil.copyfile(pristine, db_path(name))
+    meta = _load_meta()
+    meta[name] = {"template": label}
+    _save_meta(meta)
 
 
-def import_sqlite_file(name: str, src) -> None:
+def import_upload(name: str, staged: str) -> dict:
+    """Validate a staged upload in the sandbox and publish it as a new MCP database.
+
+    ``staged`` may be a binary SQLite file or a SQL script, whatever its file name; the kind
+    is decided from its content. Nothing is published unless the sandbox accepts it.
+    """
     with _LOCK:
         _check_new_name(name)
-        if not _looks_like_sqlite(src):
-            raise ValueError("Not a valid SQLite database file.")
         os.makedirs(config.DATA_DIR, exist_ok=True)
-        pristine = _import_db_file(name)
-        with open(pristine, "wb") as fh:
-            shutil.copyfileobj(src, fh)
+        kind, summary, validated = upload.validate_to_database(staged)
         try:
-            with sqlite3.connect(pristine) as conn:
-                row = conn.execute("PRAGMA quick_check(1)").fetchone()
-            ok = bool(row) and str(row[0]).lower() == "ok"
-        except sqlite3.DatabaseError:
-            ok = False
-        if not ok:
-            os.remove(pristine)
-            raise ValueError("Not a usable SQLite database (failed integrity check).")
-        shutil.copyfile(pristine, db_path(name))
-        meta = _load_meta()
-        meta[name] = {"template": "imported-db"}
-        _save_meta(meta)
+            _install_database(name, validated, "imported-db" if kind == "sqlite" else "imported-sql")
+        finally:
+            upload.remove_db_files(validated)
+        return {"kind": kind, "tables": summary.get("tables", []),
+                "views": summary.get("views", 0), "triggers": summary.get("triggers", 0)}
+
+
+def _replace_working_copy(name: str, source: str) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        extra = db_path(name) + suffix
+        if os.path.exists(extra):
+            os.remove(extra)
+    shutil.copyfile(source, db_path(name))
 
 
 def reset(name: str, with_seed: bool = True) -> None:
@@ -217,24 +198,17 @@ def reset(name: str, with_seed: bool = True) -> None:
         meta = _load_meta()
         template = meta.get(name, {}).get("template", templates.DEFAULT_TEMPLATE)
         if template == "imported" and os.path.exists(_import_file(name)):
-            with open(_import_file(name), encoding="utf-8") as fh:
-                sql_text = fh.read()
-            if os.path.exists(db_path(name)):
-                os.remove(db_path(name))
-            conn = sqlite3.connect(db_path(name))
+            # v1.x data: replay the stored script, but inside the sandbox this time.
+            built = _import_file(name) + ".built"
             try:
-                conn.execute("PRAGMA foreign_keys = OFF")
-                conn.executescript(sql_text)
-                conn.commit()
+                upload.run_worker("build-sql", _import_file(name), built)
+                _replace_working_copy(name, built)
             finally:
-                conn.close()
+                if os.path.exists(built):
+                    os.remove(built)
             return
-        if template == "imported-db" and os.path.exists(_import_db_file(name)):
-            for suffix in ("", "-wal", "-shm"):
-                extra = db_path(name) + suffix
-                if os.path.exists(extra):
-                    os.remove(extra)
-            shutil.copyfile(_import_db_file(name), db_path(name))
+        if template in ("imported-db", "imported-sql") and os.path.exists(_import_db_file(name)):
+            _replace_working_copy(name, _import_db_file(name))
             return
         if template not in templates.TEMPLATES:
             template = templates.DEFAULT_TEMPLATE
