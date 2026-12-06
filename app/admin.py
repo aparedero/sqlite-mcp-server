@@ -41,7 +41,7 @@ def streams_body(fn):
 def guard(fn):
     @wraps(fn)
     async def wrapper(request):
-        if tunnel.admin_local_only() and tunnel.via_internet(request.headers):
+        if tunnel.admin_local_only() and tunnel.via_internet(request.headers, request.scope.get("server")):
             return PlainTextResponse(
                 "403 Forbidden: the admin panel is not available through the public tunnel. "
                 "Open it locally (http://localhost:<port>/admin/) or set ADMIN_LOCAL_ONLY=false.",
@@ -356,6 +356,8 @@ async def dashboard(request):
 
 _ENV_SNIPPETS = {
     "cloudflare-quick": "TUNNEL=cloudflare-quick      # no account, no token: random https://….trycloudflare.com URL",
+    "pinggy": "TUNNEL=pinggy               # no account, no token: random https://….free.pinggy.net URL, lasts about an hour",
+    "localhost-run": "TUNNEL=localhost-run       # no account, no token: random https://….lhr.life URL",
     "ngrok": "TUNNEL=ngrok\nNGROK_AUTHTOKEN=<your token>   # dashboard.ngrok.com\nNGROK_DOMAIN=<optional reserved domain>",
     "cloudflare": "TUNNEL=cloudflare\nTUNNEL_TOKEN=<tunnel token>      # Zero Trust > Networks > Tunnels\nPUBLIC_URL=https://<your-hostname>",
 }
@@ -372,6 +374,8 @@ def _publish_card(request) -> str:
         snippets = "".join(
             f'<p class="hint" style="margin-bottom:4px"><b>{esc(label)}</b></p><pre>{esc(_ENV_SNIPPETS[key])}</pre>'
             for key, label in (("cloudflare-quick", "Fastest: Cloudflare quick tunnel"),
+                               ("pinggy", "Pinggy (alternative, no account)"),
+                               ("localhost-run", "localhost.run (alternative, no account)"),
                                ("ngrok", "ngrok"), ("cloudflare", "Cloudflare named tunnel (your own domain)")))
         status_html = (f'<p class="hint" style="margin-top:0"><span class="pill">local only</span> '
                        f'Nothing is published yet. Set one of these in <code>.env</code> (or the container '
@@ -407,6 +411,11 @@ def _publish_card(request) -> str:
         warn = (f'<p class="hint">{len(open_dbs)} server(s) currently need no API key. Protect them before '
                 f'publishing (open a database and set a key, or publish and use the button that appears).</p>')
 
+    temp_note = ""
+    if mode in tunnel.SSH_MODES or mode == "cloudflare-quick":
+        temp_note = (" This is a <b>temporary</b> address: it changes whenever the tunnel reconnects or the "
+                     "container restarts" + (", and Pinggy free tunnels close after about an hour" if mode == "pinggy" else "")
+                     + ". Share it only for as long as you need it.")
     lock_note = ("The admin panel is <b>not reachable through the tunnel</b> (only from this machine)."
                  if st["admin_local_only"] else
                  "<b>The admin panel is reachable through the tunnel</b> because ADMIN_LOCAL_ONLY=false; "
@@ -415,7 +424,7 @@ def _publish_card(request) -> str:
     <div class="card">
       <h2>Publish on the internet</h2>
       {status_html}{warn}
-      <p class="hint">{lock_note} Remote people connect with the endpoint above plus the API key
+      <p class="hint">{lock_note}{temp_note} Remote people connect with the endpoint above plus the API key
          (<code>Authorization: Bearer &lt;key&gt;</code> or <code>X-API-Key</code>).</p>
     </div>"""
 

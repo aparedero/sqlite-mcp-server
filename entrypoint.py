@@ -30,15 +30,46 @@ def _proc_running(comm: str) -> bool:
     return False
 
 
+def _cmdline_running(needle: str) -> bool:
+    """True if another process has `needle` in its command line (the SSH tunnel is a python script)."""
+    me = str(os.getpid())
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or pid == me:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                if needle.encode() in fh.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def _start_tunnel():
     raw = os.environ.get("TUNNEL", "none").strip().lower()
     if raw in ("", "none", "off", "false"):
         return None
     mode = tunnel.mode()
     if mode == "none":
-        print(f"[tunnel] unknown TUNNEL='{raw}', expected none|ngrok|cloudflare|cloudflare-quick.", flush=True)
+        print(f"[tunnel] unknown TUNNEL='{raw}', expected none|cloudflare-quick|pinggy|localhost-run|ngrok|cloudflare.", flush=True)
         return None
     env = dict(os.environ, HOME="/tmp")
+
+    if mode in tunnel.SSH_MODES:
+        if _cmdline_running("ssh_tunnel.py"):
+            return {"mode": mode, "reused": True}
+        try:
+            os.remove(tunnel.SSH_URL_FILE)  # a stale URL from a previous run must not be shown
+        except OSError:
+            pass
+        log = open(tunnel.SSH_LOG, "ab")
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app", "ssh_tunnel.py")
+        # The tunnel reaches the server on 127.0.0.2 so tunnel traffic can be told apart from local use
+        # (only possible when the server listens on all interfaces).
+        target = tunnel.TUNNEL_BIND if config.HOST in ("0.0.0.0", "::", "") else config.HOST
+        cmd = [sys.executable, script, mode, target, str(config.PORT), tunnel.SSH_URL_FILE]
+        subprocess.Popen(cmd, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        return {"mode": mode, "reused": False}
 
     if mode == "cloudflare-quick":
         if _proc_running("cloudflared"):
@@ -117,8 +148,9 @@ def main() -> None:
     upload.cleanup_stale()
     tun = _start_tunnel()
     _banner(tun)
-    if tun and not tun.get("reused") and tun["mode"] in ("ngrok", "cloudflare-quick"):
-        label = "ngrok" if tun["mode"] == "ngrok" else "Cloudflare quick tunnel"
+    if tun and not tun.get("reused") and tun["mode"] in ("ngrok", "cloudflare-quick") + tunnel.SSH_MODES:
+        label = {"ngrok": "ngrok", "cloudflare-quick": "Cloudflare quick tunnel",
+                 "pinggy": "Pinggy", "localhost-run": "localhost.run"}[tun["mode"]]
         threading.Thread(target=_print_public_url, args=(label,), daemon=True).start()
     server.run()
 

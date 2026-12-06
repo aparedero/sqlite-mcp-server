@@ -20,9 +20,9 @@ the data.
 - Uploads are identified by their **content, never their extension**, and are
   inspected in an isolated, resource-limited process before anything is
   published (see [Uploading a database](#uploading-a-database)).
-- Publish to the internet in one setting: a Cloudflare quick tunnel (no account),
-  ngrok, or a named Cloudflare tunnel, with the admin panel kept off the public
-  URL by default.
+- Publish to the internet in one setting: three tunnels that need no account
+  (Cloudflare quick, Pinggy, localhost.run), plus ngrok and named Cloudflare
+  tunnels, with the admin panel kept off the public URL by default.
 - SQL console with a live table/column sidebar (click to insert a query),
   execution time, `EXPLAIN QUERY PLAN`, and a multi-statement script mode.
 - Interactive schema diagram — click any table to jump straight to its rows.
@@ -101,9 +101,15 @@ ready-to-paste `claude mcp add` command, and a one-click **Protect them with API
 button for servers that are still open.
 
 ```bash
-# Fastest: Cloudflare quick tunnel. No account, no token, random https://<words>.trycloudflare.com URL
-TUNNEL=cloudflare-quick
+# No account, no token, random temporary URL. Pick one:
+TUNNEL=cloudflare-quick   # https://<words>.trycloudflare.com
+TUNNEL=pinggy             # https://<id>.free.pinggy.net, free tunnels close after about an hour
+TUNNEL=localhost-run      # https://<id>.lhr.life
 ```
+
+`pinggy` and `localhost-run` use a built-in SSH client (no `ssh` binary in the image) and are a
+good fallback when a network blocks `trycloudflare.com`. If the provider drops the connection
+the tunnel reconnects by itself and the URL changes; the panel always shows the current one.
 
 ```bash
 # ngrok
@@ -131,6 +137,9 @@ Leave `TUNNEL=none` (the default) to stay local-only.
 - While a tunnel is active the admin panel answers **403 to anything that arrives through the
   tunnel** and stays available at `http://localhost:8080/admin`. Set `ADMIN_LOCAL_ONLY=false`
   only if you really want to administer remotely, and then set a strong `ADMIN_PASSWORD`.
+- Tunnel trust: with `pinggy` and `localhost-run` the provider can read the traffic that passes
+  through it (they terminate TLS), and their SSH host keys are not pinned. Treat them as
+  convenient, short-lived links, not as a secure channel for sensitive data.
 - Quick tunnel URLs change on every restart of the tunnel; use ngrok with a reserved domain or a
   named Cloudflare tunnel for a stable address.
 
@@ -155,7 +164,7 @@ or `--set tunnel.mode=ngrok --set tunnel.ngrokAuthtoken=…`. Keep
 |----------|---------|---------|
 | `ADMIN_PASSWORD` | auto-generated | Fixed admin password; otherwise printed in the logs on boot |
 | `SEED_DEMO_DATA` | `true` in compose | Pre-fill the default databases (`store`, `agenda`) with demo rows |
-| `TUNNEL` | `none` | `none` \| `cloudflare-quick` \| `ngrok` \| `cloudflare` |
+| `TUNNEL` | `none` | `none` \| `cloudflare-quick` \| `pinggy` \| `localhost-run` \| `ngrok` \| `cloudflare` |
 | `PUBLIC_URL` | empty | Public base URL, needed only for a named Cloudflare tunnel |
 | `ADMIN_LOCAL_ONLY` | `true` with a tunnel, else `false` | Refuse `/admin` for traffic that arrives through a tunnel or proxy |
 | `MCP_MAX_UPLOAD_MB` | `50` | Largest file the upload box accepts |

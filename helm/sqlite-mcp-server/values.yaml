@@ -39,7 +39,7 @@ resources:
     memory: 256Mi
 
 tunnel:
-  # none | cloudflare-quick (no account, random URL) | ngrok | cloudflare
+  # none | cloudflare-quick | pinggy | localhost-run (no account, random URL) | ngrok | cloudflare
   mode: none
   publicUrl: ""          # only for mode=cloudflare: your routed https hostname
   adminLocalOnly: ""     # "true"/"false"; default true while a tunnel is active

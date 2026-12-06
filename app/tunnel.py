@@ -5,9 +5,11 @@ Tunnels run as child processes of the container (see entrypoint.py). This module
 
 TUNNEL modes
   none              local only (default)
+  cloudflare-quick  no account, no token: random https://<words>.trycloudflare.com URL
+  pinggy            no account, no token: random https://<id>.free.pinggy.net URL (about 60 min)
+  localhost-run     no account, no token: random https://<id>.lhr.life URL
   ngrok             needs NGROK_AUTHTOKEN (optional reserved NGROK_DOMAIN)
   cloudflare        named Cloudflare tunnel, needs TUNNEL_TOKEN (set PUBLIC_URL to your hostname)
-  cloudflare-quick  no account, no token: a random https://<words>.trycloudflare.com URL
 """
 import json
 import os
@@ -15,11 +17,23 @@ import re
 import tempfile
 import urllib.request
 
-QUICK_LOG = os.path.join(tempfile.gettempdir(), "cloudflared-quick.log")
+_TMP = tempfile.gettempdir()
+QUICK_LOG = os.path.join(_TMP, "cloudflared-quick.log")
+SSH_URL_FILE = os.path.join(_TMP, "ssh-tunnel.url")
+SSH_LOG = os.path.join(_TMP, "ssh-tunnel.log")
 _QUICK_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
 _ALIASES = {"quick": "cloudflare-quick", "trycloudflare": "cloudflare-quick",
-            "cloudflare_quick": "cloudflare-quick"}
-MODES = ("ngrok", "cloudflare", "cloudflare-quick")
+            "cloudflare_quick": "cloudflare-quick",
+            "localhost.run": "localhost-run", "localhostrun": "localhost-run",
+            "localhost_run": "localhost-run", "lhr": "localhost-run"}
+SSH_MODES = ("pinggy", "localhost-run")
+MODES = ("ngrok", "cloudflare", "cloudflare-quick") + SSH_MODES
+
+# SSH tunnels connect to the server at this loopback address instead of 127.0.0.1. A remote
+# client cannot choose the address a connection arrives on, so traffic that came through the
+# tunnel is recognised by it, whatever headers the provider does or does not add.
+TUNNEL_BIND = "127.0.0.2"
 
 # Headers that a tunnel (ngrok / Cloudflare) or any reverse proxy adds to traffic coming from
 # the internet. A browser on the local machine never sends them. Requests that carry any of
@@ -59,6 +73,15 @@ def _quick_url() -> str | None:
         return None
 
 
+def _ssh_url() -> str | None:
+    try:
+        with open(SSH_URL_FILE, encoding="utf-8") as fh:
+            url = fh.read().strip()
+        return url if url.startswith("https://") else None
+    except OSError:
+        return None
+
+
 def public_url() -> str | None:
     """Base URL other people can reach this server at, or None if not (yet) known."""
     explicit = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
@@ -69,6 +92,8 @@ def public_url() -> str | None:
         return _ngrok_url()
     if m == "cloudflare-quick":
         return _quick_url()
+    if m in SSH_MODES:
+        return _ssh_url()
     return None
 
 
@@ -87,5 +112,11 @@ def admin_local_only() -> bool:
     return active()
 
 
-def via_internet(headers) -> bool:
+def via_internet(headers, server=None) -> bool:
+    """True when a request evidently arrived through a tunnel or reverse proxy.
+
+    ``server`` is the (host, port) the connection was accepted on (ASGI ``scope["server"]``).
+    """
+    if server and server[0] == TUNNEL_BIND:
+        return True
     return any(h in headers for h in _FORWARDING_HEADERS)
